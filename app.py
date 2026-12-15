@@ -119,8 +119,13 @@ Reply as {DOG_NAME}."""
     return response.choices[0].message.content
 
 def load_memory_from_file(path):
-    pages = extract_pdf_text(path)
-    full_text = "\n".join(pages)
+    if path.endswith(".txt"):
+        with open(path, encoding="utf-8") as file:
+            full_text = file.read()
+    else:
+        pages = extract_pdf_text(path)
+        full_text = "\n".join(pages)
+
     chunks = split_into_entries(full_text) or split_text(full_text)
     if not chunks:
         return 0
