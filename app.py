@@ -5,12 +5,13 @@ import chromadb
 from dotenv import load_dotenv
 from openai import OpenAI
 from  pypdf import PdfReader
-from sentence_transformers import SentenceTransformer
-
+from chromadb.utils import embedding_functions
 load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 DOG_NAME = os.getenv("DOG_NAME", "Stella")
+MEMORY_FILE = os.getenv("MEMORY_FILE")
+ALLOW_UPLOAD = os.getenv("ALLOW_UPLOAD", "true") == "true"
 
 if not GROQ_API_KEY:
     st.error("GROQ_API_KEY is missing. Check your .env file.")
@@ -22,16 +23,16 @@ client = OpenAI(
 
 )
 
-@st.cache_resource
-def load_embedding_model():
-    return SentenceTransformer("all-MiniLM-L6-v2")
+
 
 @st.cache_resource
 def get_collection():
     chroma_client = chromadb.PersistentClient(path="chroma_db")
-    return chroma_client.get_or_create_collection(name="dog_memory")
+    embedder = embedding_functions.DefaultEmbeddingFunction()
+    return chroma_client.get_or_create_collection(
+        name="dog_memory",
+        embedding_function=embedder,)
 
-embedding_model = load_embedding_model()
 collection = get_collection() 
 
 def extract_pdf_text(uploadded_file):
@@ -53,6 +54,14 @@ def split_text(text, chunk_size=800, overlap=200):
         start = start + chunk_size - overlap
     return chunks
 
+def split_into_entries(text):
+    parts = re.split(r"(?=\[STELLA-[A-Z]?\d+\])", text)
+    entries = []
+    for part in parts[1:]:
+        part = part.strip()
+        if part:
+            entries.append(part)
+    return entries   
 
 
 def process_document(chunks):
@@ -60,23 +69,20 @@ def process_document(chunks):
     if existing:
         collection.delete(ids=existing)
 
-    embeddings = embedding_model.encode(chunks).tolist()
     ids = [f"chunk_{i}" for i in range(len(chunks))]
 
     collection.add(
         ids=ids,
         documents = chunks,
-        embeddings = embeddings,
     )
     return len(chunks)
 
-def retrieve_context(user_message, n_results=3):
+def retrieve_context(user_message, n_results=5):
     if collection.count() == 0:
         return [], []
 
-    query_embedding = embedding_model.encode([user_message]).tolist()
     results=collection.query(
-        query_embeddings=query_embedding,
+        query_texts=[user_message],
         n_results=min(n_results, collection.count()),
     )
     return results["documents"][0], results["distances"][0]
@@ -112,7 +118,18 @@ Reply as {DOG_NAME}."""
     )
     return response.choices[0].message.content
 
+def load_memory_from_file(path):
+    pages = extract_pdf_text(path)
+    full_text = "\n".join(pages)
+    chunks = split_into_entries(full_text) or split_text(full_text)
+    if not chunks:
+        return 0
+    return process_document(chunks)
 
+
+if collection.count() == 0 and MEMORY_FILE and os.path.exists(MEMORY_FILE):
+    with st.spinner(f"{DOG_NAME} is remembering her story..."):
+        load_memory_from_file(MEMORY_FILE)
 
 
 st.title(f" Chat with {DOG_NAME}")
@@ -120,16 +137,18 @@ st.title(f" Chat with {DOG_NAME}")
 with st.sidebar:
     st.header(f"{DOG_NAME}'s memory")
     st.write(f"Memories stored: {collection.count()}")
-    uploaded_file = st.file_uploader("Upload life story (PDF)", type="pdf")
+    if ALLOW_UPLOAD:
+        uploaded_file = st.file_uploader("Upload life story (PDF)", type="pdf")
 
-    if uploaded_file and st.button ("Process document"):
-        pages = extract_pdf_text(uploaded_file)
-        chunks = split_text("\n".join(pages))
-        if chunks:
-            count = process_document(chunks)
-            st.success(f"Indexed {count} memory chunks")
-        else:
-            st.warning("No text found. Is this a scanned PDF?")
+        if uploaded_file and st.button ("Process document"):
+            pages = extract_pdf_text(uploaded_file)
+            full_text = "\n".join(pages)
+            chunks = split_into_entries(full_text) or split_text(full_text)
+            if chunks:
+                count = process_document(chunks)
+                st.success(f"Indexed {count} memory chunks")
+            else:
+                st.warning("No text found. Is this a scanned PDF?")
     st.divider()
     if st.button("Clear chat"):
         st.session_state.messages = []
@@ -152,7 +171,7 @@ if user_message:
 
     memories, distances = retrieve_context(user_message)
     if not memories:
-        reply = "Woof? My memory is emmpty. Please upload my story in the sidebar first."
+        reply = "Woof? My memory is empty. Please upload my story in the sidebar first."
     else:
         try:
             recent = st.session_state.messages[:-1][-6:]
