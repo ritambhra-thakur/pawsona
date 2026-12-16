@@ -3,3 +3,5 @@ chromadb==1.5.9
 pypdf==7.2.0
 openai==3.65.0
 python-dotenv==1.2.4
+tokenizers==0.23.3
+onnxruntime==1.32.0
